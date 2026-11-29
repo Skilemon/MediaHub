@@ -4,14 +4,26 @@ FROM node:24-bookworm-slim AS deps
 WORKDIR /app
 # npm is bundled with the node image, so no corepack layer is needed.
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# npm may also pull musl variants of native binaries; the Debian runtime
+# (glibc) only ever loads the gnu ones, so the musl copies are dead weight.
+RUN npm ci --no-audit --no-fund \
+    && rm -rf node_modules/@next/swc-*-musl node_modules/@img/*musl* node_modules/@node-rs/*-musl node_modules/@rollup/*musl*
 
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN npm run build
+# .next/cache is only a build cache (webpack) — no ISR/fetch cache is used,
+# and next start recreates the directory on demand.
+RUN npm run build \
+    && rm -rf .next/cache
+
+FROM node:24-bookworm-slim AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
+    && rm -rf node_modules/@next/swc-*-musl node_modules/@img/*musl* node_modules/@node-rs/*-musl node_modules/@rollup/*musl*
 
 FROM node:24-bookworm-slim AS runner
 WORKDIR /app
@@ -29,15 +41,16 @@ RUN apt-get update \
        curl \
        ca-certificates \
        libimage-exiftool-perl \
-       libheif-examples \
        libraw-bin \
     && rm -rf /var/lib/apt/lists/*
+# libheif-examples was dropped: HEIF/HEIC decoding is handled by sharp
+# (its prebuilt binaries bundle libheif); no code calls the heif-* CLI tools.
 
-COPY --from=builder /app/node_modules ./node_modules
+COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/next.config.ts ./next.config.ts
+COPY --from=builder /app/next.config.mjs ./next.config.mjs
 COPY --from=builder /app/tsconfig.json ./tsconfig.json
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/worker ./worker

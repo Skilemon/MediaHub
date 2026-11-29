@@ -29,12 +29,12 @@ docs/               规格与开发计划
 - Node.js 24
 - npm 11（随 Node 24 自带）
 - PostgreSQL ≥ 14（需要 `vector`、`pg_trgm`、`citext`）
-- ffmpeg、exiftool、libheif、libraw
+- ffmpeg、exiftool、libraw（HEIF 由 sharp 内置的 libheif 处理，无需额外安装）
 
 Debian/Ubuntu：
 
 ```bash
-sudo apt-get install -y ffmpeg libimage-exiftool-perl libheif-examples libraw-bin
+sudo apt-get install -y ffmpeg libimage-exiftool-perl libraw-bin
 ```
 
 ### 2. 数据库
