@@ -1,0 +1,23 @@
+node_modules
+.next
+out
+dist
+coverage
+
+# local data & env
+.data
+data
+.env
+.env.local
+.env.*.local
+
+# logs & uploads
+*.log
+.DS_Store
+
+# agent tooling
+.agents/
+.claude/
+.codex/
+.opencode/
+*.tsbuildinfo

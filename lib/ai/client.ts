@@ -1,0 +1,424 @@
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
+import { AppError, ErrorCodes } from "@/lib/api/errors";
+import { getConfig } from "@/lib/config";
+import type { AiConfig } from "@/lib/config/schema";
+
+export type MediaAnalysis = {
+  title: string;
+  summary: string;
+  category: string;
+  tags: string[];
+  scene: string;
+  objects: string[];
+  ocrText: string;
+  confidence: number;
+  timeline: Array<{ time: string; event: string }>;
+};
+
+type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+type ChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string | ContentPart[];
+};
+
+export type Usage = { promptTokens: number; completionTokens: number; totalTokens: number };
+
+class Semaphore {
+  private active = 0;
+  private queue: Array<() => void> = [];
+
+  constructor(private readonly limit: number) {}
+
+  private acquire(): Promise<void> {
+    if (this.active < this.limit) {
+      this.active += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.queue.push(() => {
+        this.active += 1;
+        resolve();
+      });
+    });
+  }
+
+  private release(): void {
+    this.active -= 1;
+    const next = this.queue.shift();
+    if (next) next();
+  }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    await this.acquire();
+    try {
+      return await fn();
+    } finally {
+      this.release();
+    }
+  }
+}
+
+const limiters = new Map<number, Semaphore>();
+function limiter(concurrency: number): Semaphore {
+  let instance = limiters.get(concurrency);
+  if (!instance) {
+    instance = new Semaphore(concurrency);
+    limiters.set(concurrency, instance);
+  }
+  return instance;
+}
+
+export function isAiConfigured(cfg: AiConfig = getConfig().ai): boolean {
+  return Boolean(cfg.baseUrl && cfg.model);
+}
+
+function endpoint(baseUrl: string, path: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}${path}`;
+}
+
+async function requestJson(
+  url: string,
+  body: unknown,
+  cfg: AiConfig,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`;
+
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt <= cfg.maxRetries; attempt += 1) {
+    const timeout = AbortSignal.timeout(cfg.timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: combined,
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        if ((res.status === 429 || res.status >= 500) && attempt < cfg.maxRetries) {
+          lastError = new Error(`AI 网关返回 ${res.status}`);
+          await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+          continue;
+        }
+        throw new AppError(
+          ErrorCodes.AI_ERROR,
+          `AI 网关返回 ${res.status}：${text.slice(0, 300)}`,
+        );
+      }
+      return (await res.json()) as Record<string, unknown>;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      lastError = error as Error;
+      if (attempt >= cfg.maxRetries) break;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+    }
+  }
+  throw new AppError(
+    ErrorCodes.AI_ERROR,
+    `AI 请求失败：${lastError?.message ?? "未知错误"}`,
+  );
+}
+
+type ChatResponse = {
+  choices?: Array<{
+    finish_reason?: string;
+    message?: {
+      content?: string | Array<{ type?: string; text?: string }>;
+      reasoning_content?: string;
+    };
+  }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+};
+
+export async function chat(
+  messages: ChatMessage[],
+  options: {
+    model: string;
+    maxTokens?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{ content: string; usage: Usage }> {
+  const cfg = getConfig().ai;
+  if (!cfg.baseUrl) {
+    throw new AppError(ErrorCodes.AI_ERROR, "AI 服务未配置");
+  }
+
+  return limiter(cfg.concurrency).run(async () => {
+    let maxTokens = options.maxTokens ?? cfg.maxTokens;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const body: Record<string, unknown> = {
+        model: options.model,
+        messages,
+        temperature: 0.2,
+        max_tokens: maxTokens,
+        response_format: { type: "json_object" },
+      };
+
+      const json = (await requestJson(
+        endpoint(cfg.baseUrl, "/chat/completions"),
+        body,
+        cfg,
+        options.signal,
+      )) as ChatResponse;
+
+      const content = json.choices?.[0]?.message?.content;
+      const text =
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content.map((part) => part.text ?? "").join("")
+            : "";
+
+      if (text) {
+        return {
+          content: text,
+          usage: {
+            promptTokens: json.usage?.prompt_tokens ?? 0,
+            completionTokens: json.usage?.completion_tokens ?? 0,
+            totalTokens: json.usage?.total_tokens ?? 0,
+          },
+        };
+      }
+
+      const finish = json.choices?.[0]?.finish_reason;
+      const reasoning = json.choices?.[0]?.message?.reasoning_content ?? "";
+      if (finish === "length" && attempt < 2 && maxTokens < 16384) {
+        maxTokens = Math.min(16384, maxTokens * 2);
+        continue;
+      }
+      throw new AppError(
+        ErrorCodes.AI_ERROR,
+        reasoning
+          ? `AI 返回内容为空（推理占满输出预算，finish=${finish ?? "unknown"}），请提高 maxTokens`
+          : `AI 返回内容为空（finish=${finish ?? "unknown"}）`,
+      );
+    }
+
+    throw new AppError(ErrorCodes.AI_ERROR, "AI 返回内容为空");
+  });
+}
+
+const rawSchema = z
+  .object({
+    title: z.string().optional(),
+    summary: z.string().optional(),
+    category: z.string().optional(),
+    tags: z.array(z.string()).optional(),
+    scene: z.string().optional(),
+    objects: z.array(z.string()).optional(),
+    ocr_text: z.string().optional(),
+    confidence: z.number().optional(),
+    timeline: z
+      .array(z.object({ time: z.union([z.string(), z.number()]), event: z.string() }))
+      .optional(),
+  })
+  .passthrough();
+
+function extractJson(text: string): unknown | null {
+  const trimmed = text.trim().replace(/^```(?:json)?/i, "").replace(/```$/i, "");
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(trimmed.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function uniqStrings(values: string[], limit: number): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+export function normalizeAnalysis(raw: unknown): MediaAnalysis {
+  const parsed = rawSchema.safeParse(raw);
+  const item = parsed.success ? parsed.data : {};
+  const timeline = (item.timeline ?? [])
+    .map((entry) => ({
+      time: String(entry.time),
+      event: entry.event.trim(),
+    }))
+    .filter((entry) => entry.event)
+    .slice(0, 24);
+
+  return {
+    title: (item.title ?? "").trim().slice(0, 80) || "未识别内容",
+    summary: (item.summary ?? "").trim().slice(0, 2000),
+    category: (item.category ?? "").trim().slice(0, 32) || "其他",
+    tags: uniqStrings(item.tags ?? [], 8),
+    scene: (item.scene ?? "").trim().slice(0, 500),
+    objects: uniqStrings(item.objects ?? [], 12),
+    ocrText: (item.ocr_text ?? "").trim().slice(0, 1000),
+    confidence: Math.min(1, Math.max(0, item.confidence ?? 0.6)),
+    timeline,
+  };
+}
+
+function analysisPrompt(context: string): string {
+  return [
+    "你是数字媒体内容分析助手。请只输出 JSON，不要输出 Markdown、解释或多余文字。",
+    context,
+    "JSON 结构：",
+    '{"title":"不超过30字的标题","summary":"80-200字中文简介","category":"单一级分类：风景/人物/美食/建筑/动物/活动/文档/屏幕/其他","tags":["3-8个中文关键词"],"scene":"场景描述","objects":["主要物体或人物"],"ocr_text":"画面中的可读文字，没有则为空字符串","confidence":0.0}',
+    "要求：tags 用中文短词；不要编造画面中不存在的内容；如果有文字，尽量转写。",
+  ].join("\n");
+}
+
+export async function analyzeFrame(options: {
+  filePath: string;
+  context: string;
+  signal?: AbortSignal;
+}): Promise<{ analysis: MediaAnalysis; usage: Usage }> {
+  const cfg = getConfig().ai;
+  if (!isAiConfigured(cfg)) {
+    throw new AppError(ErrorCodes.AI_ERROR, "AI 服务未配置，请先在系统设置中填写");
+  }
+
+  const buffer = await readFile(options.filePath);
+  const dataUrl = `data:image/jpeg;base64,${buffer.toString("base64")}`;
+  const { content, usage } = await chat(
+    [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: analysisPrompt(options.context) },
+          { type: "image_url", image_url: { url: dataUrl } },
+        ],
+      },
+    ],
+    {
+      model: cfg.model,
+      maxTokens: Math.max(cfg.maxTokens, 2000),
+      signal: options.signal,
+    },
+  );
+
+  const parsed = extractJson(content);
+  return { analysis: normalizeAnalysis(parsed), usage };
+}
+
+export async function mergeVideoAnalyses(options: {
+  frames: Array<{ time: number; analysis: MediaAnalysis }>;
+  duration: number;
+  signal?: AbortSignal;
+}): Promise<{ analysis: MediaAnalysis; usage: Usage }> {
+  const cfg = getConfig().ai;
+  const compact = options.frames.map((frame) => ({
+    t: Math.round(frame.time),
+    title: frame.analysis.title,
+    summary: frame.analysis.summary.slice(0, 300),
+    tags: frame.analysis.tags,
+    objects: frame.analysis.objects,
+    ocr: frame.analysis.ocrText.slice(0, 200),
+  }));
+
+  const prompt = [
+    "下面是一段视频按时间顺序抽取的若干帧的分析结果（JSON）。请综合这些信息，输出整段视频的最终分析。",
+    "只输出 JSON，不要 Markdown。",
+    `视频总时长：${Math.round(options.duration)} 秒。`,
+    "输出结构：",
+    '{"title":"不超过30字的标题","summary":"120-300字中文简介，概括主要内容与关键情节","category":"单一级分类：风景/人物/美食/建筑/动物/活动/文档/屏幕/其他","tags":["3-8个中文关键词"],"scene":"场景描述","objects":["主要物体或人物"],"ocr_text":"画面中重复出现或关键的文字","confidence":0.0,"timeline":[{"time":"mm:ss","event":"关键事件"}]}',
+    "timeline 请给出 3-8 个关键时间点。若画面信息不足以判断，不要编造。",
+    "帧分析：",
+    JSON.stringify(compact).slice(0, 24000),
+  ].join("\n");
+
+  const { content, usage } = await chat(
+    [{ role: "user", content: prompt }],
+    {
+      model: cfg.model,
+      signal: options.signal,
+      maxTokens: Math.max(cfg.maxTokens, 2500),
+    },
+  );
+
+  return { analysis: normalizeAnalysis(extractJson(content)), usage };
+}
+
+export async function embedText(
+  text: string,
+  signal?: AbortSignal,
+): Promise<number[] | null> {
+  const cfg = getConfig().ai;
+  const embedBaseUrl = cfg.embedBaseUrl || cfg.baseUrl;
+  if (!cfg.embeddingEnabled || !cfg.embedModel || !embedBaseUrl) return null;
+
+  try {
+    const embedCfg = {
+      ...cfg,
+      baseUrl: embedBaseUrl,
+      apiKey: cfg.embedApiKey || cfg.apiKey,
+    };
+    const embedBody: Record<string, unknown> = {
+      model: cfg.embedModel,
+      input: text.slice(0, 8000),
+      dimensions: cfg.embedDim,
+    };
+    let json: { data?: Array<{ embedding?: number[] }> };
+    try {
+      json = (await requestJson(
+        endpoint(embedBaseUrl, "/embeddings"),
+        embedBody,
+        embedCfg,
+        signal,
+      )) as { data?: Array<{ embedding?: number[] }> };
+    } catch {
+      delete embedBody.dimensions;
+      json = (await requestJson(
+        endpoint(embedBaseUrl, "/embeddings"),
+        embedBody,
+        embedCfg,
+        signal,
+      )) as { data?: Array<{ embedding?: number[] }> };
+    }
+    const vector = json.data?.[0]?.embedding;
+    if (!Array.isArray(vector) || vector.length !== cfg.embedDim) {
+      console.warn(
+        `[ai] embedding 维度不匹配：期望 ${cfg.embedDim}，实际 ${vector?.length ?? 0}`,
+      );
+      return null;
+    }
+    return vector;
+  } catch (error) {
+    console.warn("[ai] embedding failed", error);
+    return null;
+  }
+}
+
+export function buildSearchText(analysis: MediaAnalysis): string {
+  return [
+    analysis.title,
+    analysis.summary,
+    analysis.category,
+    analysis.tags.join(" "),
+    analysis.scene,
+    analysis.objects.join(" "),
+    analysis.ocrText,
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 8000);
+}

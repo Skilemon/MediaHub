@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "initialized": false,
+  "database": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "name": "mediahub",
+    "user": "mediahub",
+    "password": "",
+    "ssl": false,
+    "poolMax": 10
+  },
+  "app": {
+    "name": "MediaHub",
+    "baseUrl": "http://localhost:3000",
+    "timezone": "Asia/Shanghai",
+    "logLevel": "info"
+  },
+  "auth": {
+    "jwtAccessSecret": "",
+    "jwtRefreshSecret": "",
+    "accessTtlMinutes": 60,
+    "refreshTtlDays": 30,
+    "maxLoginAttempts": 5,
+    "lockMinutes": 10
+  },
+  "upload": {
+    "chunkSize": 16777216,
+    "maxImageSize": 104857600,
+    "maxVideoSize": 10737418240,
+    "freeSpaceFactor": 1.5,
+    "freeSpaceReserve": 2147483648,
+    "clientConcurrency": 3
+  },
+  "storage": {
+    "root": "/data",
+    "trashRetentionDays": 30,
+    "tmpTtlHours": 24
+  },
+  "transcode": {
+    "enabled": true,
+    "targetHeight": 720,
+    "crf": 26,
+    "preset": "veryfast",
+    "audioBitrate": "128k",
+    "hwaccel": "none",
+    "concurrency": 1,
+    "timeoutMinutes": 180,
+    "keepPlaybackProxy": true
+  },
+  "analysis": {
+    "imageMaxEdge": 2048,
+    "jpegQuality": 85,
+    "frameMaxEdge": 1280,
+    "maxFrames": 80,
+    "segmentMinutes": 10,
+    "sceneThreshold": 0.25
+  },
+  "ai": {
+    "baseUrl": "",
+    "apiKey": "",
+    "embedModel": "",
+    "embeddingEnabled": true,
+    "embedDim": 1024,
+    "timeoutMs": 120000,
+    "maxRetries": 2,
+    "concurrency": 4,
+    "maxTokens": 8096,
+    "model": "",
+    "embedBaseUrl": "",
+    "embedApiKey": ""
+  },
+  "search": {
+    "vectorTopK": 50,
+    "keywordTopK": 50,
+    "weights": {
+      "vector": 0.7,
+      "keyword": 0.2,
+      "freshness": 0.1
+    },
+    "minVectorScore": 0.3
+  },
+  "cleanup": {
+    "cron": "0 3 * * *"
+  }
+}
