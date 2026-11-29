@@ -27,7 +27,7 @@ docs/               规格与开发计划
 ### 1. 依赖
 
 - Node.js 24
-- pnpm 10
+- npm 11（随 Node 24 自带）
 - PostgreSQL ≥ 14（需要 `vector`、`pg_trgm`、`citext`）
 - ffmpeg、exiftool、libheif、libraw
 
@@ -53,10 +53,10 @@ CREATE EXTENSION IF NOT EXISTS citext;
 ### 3. 启动
 
 ```bash
-pnpm install
+npm install
 cp .env.example .env.local      # 可选，默认 DATA_DIR=./.data
-pnpm dev                        # http://localhost:3000
-pnpm worker                     # 另一个终端：任务消费者
+npm run dev                     # http://localhost:3000
+npm run worker                  # 另一个终端：任务消费者
 ```
 
 首次访问会跳转 `/setup`：
@@ -87,14 +87,14 @@ Base URL:      http://127.0.0.1:4010/v1
 
 | 命令 | 说明 |
 |---|---|
-| `pnpm dev` | 开发服务器 |
-| `pnpm worker` | 开发模式 worker（watch） |
-| `pnpm build` | 生产构建 |
-| `pnpm start` | 启动生产构建 |
-| `pnpm typecheck` | TypeScript 检查 |
-| `pnpm test` | 单元测试 |
-| `pnpm db:generate` | 修改 schema 后生成迁移 |
-| `pnpm db:migrate` | 执行迁移（读取 config 或 DATABASE_URL） |
+| `npm run dev` | 开发服务器 |
+| `npm run worker` | 开发模式 worker（watch） |
+| `npm run build` | 生产构建 |
+| `npm run start` | 启动生产构建 |
+| `npm run typecheck` | TypeScript 检查 |
+| `npm test` | 单元测试 |
+| `npm run db:generate` | 修改 schema 后生成迁移 |
+| `npm run db:migrate` | 执行迁移（读取 config 或 DATABASE_URL） |
 
 ## 配置
 

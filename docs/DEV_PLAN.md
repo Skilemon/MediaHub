@@ -278,7 +278,7 @@ CI 门禁：lint → typecheck → 单元 → 构建镜像；任一失败阻断�
 
 已完成的验证：
 
-- `pnpm typecheck`、`pnpm build`、`pnpm test`（19 项）全部通过
+- `npm run typecheck`、`npm run build`、`npm test`（19 项）全部通过
 - 初始化 → 登录 → 建组织/用户 → 越权与防提权 → 上传 → 去重 → AI 分析 → 搜索 → 详情预览 → 视频 Range 播放
 - 视频样例：8 秒 640×360，生成 proxy/poster/thumb，12 帧分析，状态 ready
 
