@@ -160,6 +160,11 @@ export async function chat(
         temperature: 0.2,
         max_tokens: maxTokens,
         response_format: { type: "json_object" },
+        // Keep thinking on but at the lowest effort tier. Omit `thinking` so
+        // the mode follows `reasoning_effort` (per the API reference); `low`
+        // enables thinking at minimum strength. Sending both risks the
+        // `thinking` object overriding `reasoning_effort` back to default high.
+        reasoning_effort: "low",
       };
 
       const json = (await requestJson(
