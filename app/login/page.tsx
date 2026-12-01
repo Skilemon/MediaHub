@@ -30,6 +30,7 @@ export default async function LoginPage() {
             </div>
             <div>
               <div className="max-w-[220px] truncate text-lg font-semibold tracking-tight" title={appName}>{appName}</div>
+              <div className="text-sm text-zinc-400">数字媒体管理系统</div>
             </div>
           </div>
         </div>

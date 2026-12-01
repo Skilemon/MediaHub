@@ -48,6 +48,7 @@ export function LoginForm({ appName }: { appName: string }) {
           <HardDrive className="h-5 w-5" />
         </div>
         <div className="max-w-[260px] truncate text-lg font-semibold" title={appName}>{appName}</div>
+        <div className="text-sm text-muted-foreground">数字媒体管理系统</div>
       </div>
 
       <h2 className="text-2xl font-semibold tracking-tight">登录</h2>
