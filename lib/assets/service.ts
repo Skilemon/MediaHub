@@ -199,8 +199,12 @@ export async function listAssets(
 export async function getAssetBundle(
   ctx: AuthContext,
   assetId: string,
+  options: { includeDeleted?: boolean } = {},
 ): Promise<{ asset: Asset; blob: Blob; uploaderName: string; orgName: string }> {
   const db = getDb();
+  // Admins may reach soft-deleted assets so the trash view can render their
+  // thumbnails; everyone else is limited to live assets.
+  const allowDeleted = options.includeDeleted === true && ctx.isAdmin;
   const [row] = await db
     .select({
       asset: assets,
@@ -212,7 +216,11 @@ export async function getAssetBundle(
     .innerJoin(blobs, eq(assets.blobId, blobs.id))
     .innerJoin(users, eq(assets.uploaderId, users.id))
     .innerJoin(organizations, eq(assets.orgId, organizations.id))
-    .where(and(eq(assets.id, assetId), isNull(assets.deletedAt)))
+    .where(
+      allowDeleted
+        ? eq(assets.id, assetId)
+        : and(eq(assets.id, assetId), isNull(assets.deletedAt)),
+    )
     .limit(1);
 
   if (!row) throw new AppError(ErrorCodes.NOT_FOUND, "资产不存在");

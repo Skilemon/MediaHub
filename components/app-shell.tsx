@@ -10,6 +10,7 @@ import {
   LogOut,
   Search,
   Settings,
+  Trash2,
   UploadCloud,
   Users,
 } from "lucide-react";
@@ -99,18 +100,32 @@ export function AppShell({
             );
           })}
           {isAdmin && (
-            <Link
-              href="/settings"
-              className={cn(
-                "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
-                pathname.startsWith("/settings")
-                  ? "bg-zinc-950 text-white"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <Settings className="h-4 w-4" />
-              系统设置
-            </Link>
+            <>
+              <Link
+                href="/trash"
+                className={cn(
+                  "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+                  pathname.startsWith("/trash")
+                    ? "bg-zinc-950 text-white"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                <Trash2 className="h-4 w-4" />
+                回收站
+              </Link>
+              <Link
+                href="/settings"
+                className={cn(
+                  "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+                  pathname.startsWith("/settings")
+                    ? "bg-zinc-950 text-white"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                <Settings className="h-4 w-4" />
+                系统设置
+              </Link>
+            </>
           )}
         </nav>
 

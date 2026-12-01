@@ -47,7 +47,9 @@ function contentDisposition(name: string, download: boolean): string {
 export const GET = withApi<{ id: string }>(async (req, ctx) => {
   const auth = await requireAuth();
   const { id } = await ctx.params;
-  const { asset, blob } = await getAssetBundle(auth, id);
+  // Soft-deleted assets stay readable for admins so the trash list can show
+  // thumbnails; getAssetBundle ignores the flag for non-admins.
+  const { asset, blob } = await getAssetBundle(auth, id, { includeDeleted: true });
 
   const url = new URL(req.url);
   const variant = url.searchParams.get("variant") || "original";

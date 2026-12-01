@@ -193,7 +193,7 @@ export function AssetDetail({ id }: { id: string }) {
   }
 
   async function remove() {
-    if (!window.confirm("确定删除这个资产？可在 30 天内由管理员恢复（当前版本未提供恢复入口）。")) {
+    if (!window.confirm("删除后不可恢复，确定删除这个媒体？")) {
       return;
     }
     const res = await apiFetch(`/api/assets/${id}`, { method: "DELETE" });

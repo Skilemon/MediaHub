@@ -1,10 +1,11 @@
 import { readdir, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { eq, lt, sql } from "drizzle-orm";
+import { join } from "node:path";
+import { lt } from "drizzle-orm";
 import { getConfig, getTmpRoot } from "@/lib/config";
 import { getDb } from "@/lib/db";
-import { assets, blobs } from "@/lib/db/schema";
-import { mediaAbs, removeDir, removeFile } from "@/lib/storage/local";
+import { assets } from "@/lib/db/schema";
+import { purgeAssets } from "@/lib/assets/purge";
+import { removeDir, removeFile } from "@/lib/storage/local";
 
 async function olderThan(path: string, cutoff: number): Promise<boolean> {
   try {
@@ -52,38 +53,14 @@ export async function runCleanup(): Promise<{
   );
 
   const stale = await db
-    .select({ id: assets.id, blobId: assets.blobId })
+    .select({ id: assets.id })
     .from(assets)
     .where(lt(assets.deletedAt, cutoff))
     .limit(200);
 
-  let assetsRemoved = 0;
-  let blobsRemoved = 0;
-
-  for (const asset of stale) {
-    await db.delete(assets).where(eq(assets.id, asset.id));
-    assetsRemoved += 1;
-
-    const remaining = await db
-      .select({ value: sql<number>`count(*)::int` })
-      .from(assets)
-      .where(eq(assets.blobId, asset.blobId));
-    if (Number(remaining[0]?.value ?? 0) > 0) continue;
-
-    const [blob] = await db
-      .select()
-      .from(blobs)
-      .where(eq(blobs.id, asset.blobId))
-      .limit(1);
-    if (!blob) continue;
-
-    await db.delete(blobs).where(eq(blobs.id, blob.id));
-    blobsRemoved += 1;
-
-    if (blob.storageKey) {
-      await removeDir(dirname(mediaAbs(blob.storageKey))).catch(() => undefined);
-    }
-  }
+  const { assetsRemoved, blobsRemoved } = await purgeAssets(
+    stale.map((asset) => asset.id),
+  );
 
   return { tmpRemoved, assetsRemoved, blobsRemoved };
 }
