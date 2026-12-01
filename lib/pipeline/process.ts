@@ -104,7 +104,7 @@ async function processImage(
   await updateJob(jobId, { stage: "analyze", progress: 40 });
   const { analysis, usage } = await analyzeFrame({
     filePath: analysisPath,
-    context: `这是一张图片，原始文件名：${blob.mime}。请分析画面内容。`,
+    context: `这是一张图片，MIME 类型：${blob.mime}。请分析画面内容。`,
     signal,
   });
 
