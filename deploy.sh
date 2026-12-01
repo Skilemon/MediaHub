@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE="${1:?用法: ./deploy.sh <ghcr.io/owner/repo:tag>}"
+IMAGE="${1:?用法: ./deploy.sh <ccr.ccs.tencentyun.com/namespace/repo:tag>}"
 NAME="${NAME:-mediahub}"
 DATA_DIR="${DATA_DIR:-/srv/mediahub/data}"
 PORT="${PORT:-3000}"

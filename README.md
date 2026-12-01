@@ -115,11 +115,26 @@ Base URL:      http://127.0.0.1:4010/v1
 
 ### 1. 构建与推送
 
-推送到 `main` 或打 `v*` tag，GitHub Actions 会执行检查并推送镜像到 GHCR：
+推送到 `main` 或打 `v*` tag，GitHub Actions 会执行检查并推送镜像到腾讯云 TCR（个人版）：
 
 ```
-ghcr.io/{owner}/{repo}:latest
-ghcr.io/{owner}/{repo}:{sha}
+ccr.ccs.tencentyun.com/skilemon/mediahub:latest
+ccr.ccs.tencentyun.com/skilemon/mediahub:{sha}
+```
+
+首次使用需先在 TCR 控制台创建命名空间与镜像仓库（TCR 不会自动建仓），再在仓库 Settings → Secrets and variables → Actions 配置：
+
+| 类型 | 名称 | 说明 |
+|---|---|---|
+| Secret | `TCR_USERNAME` | 腾讯云账号 ID（UIN） |
+| Secret | `TCR_PASSWORD` | 个人版实例的固定登录密码 |
+| Variable | `TCR_NAMESPACE` | 命名空间，缺省 `skilemon` |
+| Variable | `TCR_REPO` | 镜像仓库名，缺省 `mediahub` |
+
+仓库为私有时，拉取前需先登录：
+
+```bash
+docker login ccr.ccs.tencentyun.com -u <腾讯云账号ID>
 ```
 
 ### 2. 服务器准备
@@ -138,13 +153,13 @@ docker run -d --name mediahub --restart unless-stopped \
   --add-host=host.docker.internal:host-gateway \
   -e USE_X_ACCEL=1 \
   --memory=12g --cpus=7 \
-  ghcr.io/{owner}/{repo}:latest
+  ccr.ccs.tencentyun.com/skilemon/mediahub:latest
 ```
 
 或使用发布脚本（带健康检查与回滚）：
 
 ```bash
-./deploy.sh ghcr.io/{owner}/{repo}:v0.1.0
+./deploy.sh ccr.ccs.tencentyun.com/skilemon/mediahub:v0.1.0
 ```
 
 ### 4. Nginx

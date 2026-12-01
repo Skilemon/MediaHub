@@ -35,7 +35,7 @@
 | 类别 | 交付物 |
 |---|---|
 | 代码 | Next.js 应用（页面 + API + worker 管线）、Drizzle schema 与迁移 |
-| 镜像 | `ghcr.io/{owner}/mediahub:{sha,latest}`，单镜像多入口 |
+| 镜像 | `ccr.ccs.tencentyun.com/skilemon/mediahub:{sha,latest}`，单镜像多入口 |
 | 文档 | `docs/SPEC.md`、`docs/DEV_PLAN.md`、`README.md`（部署/运维/排障） |
 | 配置 | `config.example.json`、`.env.example` |
 | 运维 | `deploy.sh`、`scripts/backup.sh`、`nginx.conf` 片段、PG 扩展 SQL |
@@ -52,7 +52,7 @@
 | 2 | Nginx 可修改配置，能反代 127.0.0.1:3000 并配置 `/_media/` | 用户 | 配置片段生效 |
 | 3 | 服务器 8C16G 起，`/srv/mediahub/data` ≥6TB，空闲 ≥20GB | 用户 | `df -h` |
 | 4 | AI 网关 OpenAI 兼容，支持 `image_url`（base64）与文本对话 | 用户 | 测试连通 |
-| 5 | GHCR 可推送，服务器可拉取镜像 | 用户 | `docker pull` 成功 |
+| 5 | TCR 可推送，服务器可拉取镜像 | 用户 | `docker pull` 成功 |
 | 6 | 域名与 TLS 证书 | 用户 | HTTPS 可访问 |
 | 7 | 10GB 视频测试样本（用于验收） | 用户 | 文件就绪 |
 
@@ -148,7 +148,7 @@
 | T4.4 | Nginx 片段 | 反代 + `/_media/` + 超时配置 | T1.6 | 0.5 | 媒体 Range 正常 |
 | T4.5 | 镜像与进程 | Dockerfile、supervisord、entrypoint、日志轮转 | T4.4 | 0.5 | 单容器起 web+worker |
 | T4.6 | 备份与文档 | backup.sh、README、排障手册 | T4.5 | 0.5 | 按文档可从零部署 |
-| T4.7 | GitHub Actions | 构建、测试、推 GHCR | T4.5 | 0.5 | tag 触发产物正确 |
+| T4.7 | GitHub Actions | 构建、测试、推 TCR | T4.5 | 0.5 | tag 触发产物正确 |
 | T4.8 | deploy.sh | 拉取、健康检查、回滚 | T4.7 | 0.5 | 失败可回滚 |
 
 ---
@@ -192,7 +192,7 @@ CI 门禁：lint → typecheck → 单元 → 构建镜像；任一失败阻断�
 
 ```
 1. 合并到 main，CI 通过
-2. 打 tag vX.Y.Z，Actions 构建并推 GHCR（sha + latest）
+2. 打 tag vX.Y.Z，Actions 构建并推 TCR（sha + latest）
 3. 服务器执行 ./deploy.sh vX.Y.Z
 4. 脚本：pull → 记录当前 tag → 替换容器 → /api/health 检查
 5. 健康检查通过 → 更新 .current-tag；失败 → 自动回滚上一 tag
@@ -217,7 +217,7 @@ CI 门禁：lint → typecheck → 单元 → 构建镜像；任一失败阻断�
 | R4 | 单容器 CPU 争抢 | 中 | 中 | nice、并发限制、CPU 限额 | web 响应变慢 |
 | R5 | 上传中断率高 | 低 | 高 | 分片+续传+校验 | 失败率 >5% |
 | R6 | 越权/提权漏洞 | 低 | 极高 | scope 强制注入、权限子集校验、专项测试 | 安全测试发现问题 |
-| R7 | GHCR 拉取失败 | 低 | 中 | 备用私有 registry 或本地导入 | pull 超时 |
+| R7 | TCR 拉取失败 | 低 | 中 | 个人版为共享服务，重试或改用企业版实例 | pull 超时 |
 | R8 | Nginx 配置变更受限 | 低 | 中 | 退化为应用流式输出（性能下降） | 无法加 location |
 
 ---
@@ -250,7 +250,7 @@ CI 门禁：lint → typecheck → 单元 → 构建镜像；任一失败阻断�
 | 1 | PostgreSQL 版本与扩展安装权限 | 版本号；能否执行 `CREATE EXTENSION` |
 | 2 | AI 网关能力 | 是否支持 `image_url` base64、`response_format` |
 | 3 | 服务器规格 | CPU/内存/数据盘容量与空闲 |
-| 4 | GHCR 命名空间 | `ghcr.io/{owner}/{repo}` 实际值 |
+| 4 | TCR 命名空间 | 个人版/企业版、访问域名与 `{namespace}/{repo}` 实际值（已定：`skilemon/mediahub`） |
 | 5 | 10GB 测试样本 | 是否提供，何时可测 |
 | 6 | Nginx 变更窗口 | 何时可改配置并 reload |
 | 7 | 域名与 TLS | 是否已就绪 |

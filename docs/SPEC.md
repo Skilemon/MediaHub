@@ -27,7 +27,7 @@ P0 核心能力：组织树与权限、用户名登录、分片上传（视频 �
 | 存储 | 仅本地磁盘，数据卷 `/data` |
 | AI | OpenAI 兼容 `/chat/completions`，模型自定义；embedding 可开关 |
 | 容器 | 单容器 + supervisord（web + worker 同容器） |
-| 部署 | GitHub Actions 构建镜像 → GHCR → 服务器 `docker run`（deploy.sh） |
+| 部署 | GitHub Actions 构建镜像 → 腾讯云 TCR → 服务器 `docker run`（deploy.sh） |
 | 反向代理 | 复用现有 Nginx，只加配置片段 |
 | 配置 | `.env` 近乎为空；业务配置在 `/data/config/config.json` |
 | 初始化 | 首次启动进 `/setup` 向导，填数据库、建管理员与根组织 |
@@ -514,7 +514,7 @@ JWT 载荷 `{uid, orgId, role, tv}`；`orgId` / `role` 只从 token 取，不接
 
 ### 12.2 GitHub Actions
 
-push → 跑测试 → buildx（linux/amd64）→ 推 `ghcr.io/{owner}/{repo}:{sha}` 与 `:latest`。
+push → 跑测试 → buildx（linux/amd64）→ 推 `ccr.ccs.tencentyun.com/skilemon/mediahub:{sha}` 与 `:latest`。
 
 ### 12.3 服务器（复用现有 Nginx + PG）
 
@@ -522,7 +522,7 @@ push → 跑测试 → buildx（linux/amd64）→ 推 `ghcr.io/{owner}/{repo}:{s
 docker run -d --name mediahub --restart unless-stopped \
   -p 127.0.0.1:3000:3000 -v /srv/mediahub/data:/data \
   --add-host=host.docker.internal:host-gateway \
-  --memory=12g --cpus=7 ghcr.io/{owner}/mediahub:latest
+  --memory=12g --cpus=7 ccr.ccs.tencentyun.com/skilemon/mediahub:latest
 ```
 
 `deploy.sh`：pull → 健康检查 → 替换容器 → 失败回滚（tag 记录在 `.current-tag`）。
