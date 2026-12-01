@@ -20,7 +20,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const schema = z.object({
-  username: z.string().trim().min(1, "请填写用户名").max(64),
+  username: z.string().trim().min(1, "请填写账号").max(64),
   password: z.string().min(1, "请填写密码").max(256),
 });
 
@@ -74,7 +74,7 @@ export const POST = withApi(async (req) => {
       ErrorCodes.UNAUTHORIZED,
       result.locked
         ? `尝试次数过多，账号已锁定 ${cfg.auth.lockMinutes} 分钟`
-        : "用户名或密码错误",
+        : "账号或密码错误",
     );
   }
 

@@ -398,7 +398,7 @@ export function AssetDetail({ id }: { id: string }) {
                         setVisibility(e.target.value as "org" | "private")
                       }
                     >
-                      <option value="org">组织内可见（含下级组织）</option>
+                      <option value="org">组织内可见</option>
                       <option value="private">仅自己可见</option>
                     </select>
                   </div>

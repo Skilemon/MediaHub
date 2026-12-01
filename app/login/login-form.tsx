@@ -54,7 +54,7 @@ export function LoginForm({ appName }: { appName: string }) {
 
       <form onSubmit={onSubmit} className="mt-8 space-y-4">
         <div className="space-y-2">
-          <Label htmlFor="username">用户名</Label>
+          <Label htmlFor="username">账号</Label>
           <Input
             id="username"
             value={username}
