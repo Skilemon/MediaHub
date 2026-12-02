@@ -66,6 +66,8 @@
     "maxRetries": 2,
     "concurrency": 4,
     "maxTokens": 8096,
+    "searchRateLimit": 20,
+    "searchTimeoutMs": 3000,
     "model": "",
     "embedBaseUrl": "",
     "embedApiKey": ""

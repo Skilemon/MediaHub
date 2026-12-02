@@ -76,6 +76,46 @@ export function isAiConfigured(cfg: AiConfig = getConfig().ai): boolean {
   return Boolean(cfg.baseUrl && cfg.model);
 }
 
+/**
+ * 每个调用通道在网关侧其实是共享同一份配额的，但优先级不同：后台分析
+ * 任务失败会堆积重试，搜索解析失败用户只是多等一次。所以搜索通道单独
+ * 挂一个熔断器，网关持续报错时主动让路，避免把配额耗光后连累分析。
+ */
+type Breaker = { failures: number; openUntil: number };
+
+const BREAKER_THRESHOLD = 5;
+const BREAKER_COOLDOWN_MS = 60_000;
+const breakers = new Map<string, Breaker>();
+
+export function isAiCircuitOpen(scope: string): boolean {
+  const breaker = breakers.get(scope);
+  if (!breaker) return false;
+  if (breaker.openUntil > Date.now()) return true;
+  if (breaker.openUntil > 0) {
+    breakers.delete(scope);
+  }
+  return false;
+}
+
+export function markAiSuccess(scope: string): void {
+  breakers.delete(scope);
+}
+
+export function markAiFailure(scope: string): void {
+  const breaker = breakers.get(scope) ?? { failures: 0, openUntil: 0 };
+  breaker.failures += 1;
+  if (breaker.failures >= BREAKER_THRESHOLD) {
+    breaker.openUntil = Date.now() + BREAKER_COOLDOWN_MS;
+    breaker.failures = 0;
+    console.warn(
+      `[ai] ${scope} 连续失败 ${BREAKER_THRESHOLD} 次，暂停 ${BREAKER_COOLDOWN_MS / 1000} 秒`,
+    );
+  }
+  breakers.set(scope, breaker);
+}
+
+type RequestOverrides = { timeoutMs?: number; maxRetries?: number };
+
 function endpoint(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path}`;
 }
@@ -85,13 +125,17 @@ async function requestJson(
   body: unknown,
   cfg: AiConfig,
   signal?: AbortSignal,
+  overrides: RequestOverrides = {},
 ): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`;
 
+  const timeoutMs = overrides.timeoutMs ?? cfg.timeoutMs;
+  const maxRetries = overrides.maxRetries ?? cfg.maxRetries;
+
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt <= cfg.maxRetries; attempt += 1) {
-    const timeout = AbortSignal.timeout(cfg.timeoutMs);
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
       const res = await fetch(url, {
@@ -102,7 +146,7 @@ async function requestJson(
       });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
-        if ((res.status === 429 || res.status >= 500) && attempt < cfg.maxRetries) {
+        if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
           lastError = new Error(`AI 网关返回 ${res.status}`);
           await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
           continue;
@@ -116,7 +160,7 @@ async function requestJson(
     } catch (error) {
       if (error instanceof AppError) throw error;
       lastError = error as Error;
-      if (attempt >= cfg.maxRetries) break;
+      if (attempt >= maxRetries) break;
       await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
     }
   }
@@ -137,78 +181,101 @@ type ChatResponse = {
   usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 };
 
+/**
+ * analysis 走全局并发池；search 不排队——搜索的排队时间会直接变成用户
+ * 等待，交给超时、0 重试和熔断兜底即可。
+ */
+export type ChatPool = "analysis" | "search";
+
+export type ChatOptions = {
+  model: string;
+  maxTokens?: number;
+  signal?: AbortSignal;
+  pool?: ChatPool;
+  timeoutMs?: number;
+  maxRetries?: number;
+};
+
 export async function chat(
   messages: ChatMessage[],
-  options: {
-    model: string;
-    maxTokens?: number;
-    signal?: AbortSignal;
-  },
+  options: ChatOptions,
 ): Promise<{ content: string; usage: Usage }> {
   const cfg = getConfig().ai;
   if (!cfg.baseUrl) {
     throw new AppError(ErrorCodes.AI_ERROR, "AI 服务未配置");
   }
 
-  return limiter(cfg.concurrency).run(async () => {
-    let maxTokens = options.maxTokens ?? cfg.maxTokens;
+  const run = () => completeChat(messages, options, cfg);
+  return options.pool === "search"
+    ? run()
+    : limiter(cfg.concurrency).run(run);
+}
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const body: Record<string, unknown> = {
-        model: options.model,
-        messages,
-        temperature: 0.2,
-        max_tokens: maxTokens,
-        response_format: { type: "json_object" },
-        // Keep thinking on but at the lowest effort tier. Omit `thinking` so
-        // the mode follows `reasoning_effort` (per the API reference); `low`
-        // enables thinking at minimum strength. Sending both risks the
-        // `thinking` object overriding `reasoning_effort` back to default high.
-        reasoning_effort: "low",
+async function completeChat(
+  messages: ChatMessage[],
+  options: ChatOptions,
+  cfg: AiConfig,
+): Promise<{ content: string; usage: Usage }> {
+  let maxTokens = options.maxTokens ?? cfg.maxTokens;
+  // 搜索路径只尝试一次：输出被截断就重试会把延迟翻倍，不如直接回落。
+  const maxAttempts = options.pool === "search" ? 1 : 3;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const body: Record<string, unknown> = {
+      model: options.model,
+      messages,
+      temperature: 0.2,
+      max_tokens: maxTokens,
+      response_format: { type: "json_object" },
+      // Keep thinking on but at the lowest effort tier. Omit `thinking` so
+      // the mode follows `reasoning_effort` (per the API reference); `low`
+      // enables thinking at minimum strength. Sending both risks the
+      // `thinking` object overriding `reasoning_effort` back to default high.
+      reasoning_effort: "low",
+    };
+
+    const json = (await requestJson(
+      endpoint(cfg.baseUrl, "/chat/completions"),
+      body,
+      cfg,
+      options.signal,
+      { timeoutMs: options.timeoutMs, maxRetries: options.maxRetries },
+    )) as ChatResponse;
+
+    const content = json.choices?.[0]?.message?.content;
+    const text =
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.map((part) => part.text ?? "").join("")
+          : "";
+
+    if (text) {
+      return {
+        content: text,
+        usage: {
+          promptTokens: json.usage?.prompt_tokens ?? 0,
+          completionTokens: json.usage?.completion_tokens ?? 0,
+          totalTokens: json.usage?.total_tokens ?? 0,
+        },
       };
-
-      const json = (await requestJson(
-        endpoint(cfg.baseUrl, "/chat/completions"),
-        body,
-        cfg,
-        options.signal,
-      )) as ChatResponse;
-
-      const content = json.choices?.[0]?.message?.content;
-      const text =
-        typeof content === "string"
-          ? content
-          : Array.isArray(content)
-            ? content.map((part) => part.text ?? "").join("")
-            : "";
-
-      if (text) {
-        return {
-          content: text,
-          usage: {
-            promptTokens: json.usage?.prompt_tokens ?? 0,
-            completionTokens: json.usage?.completion_tokens ?? 0,
-            totalTokens: json.usage?.total_tokens ?? 0,
-          },
-        };
-      }
-
-      const finish = json.choices?.[0]?.finish_reason;
-      const reasoning = json.choices?.[0]?.message?.reasoning_content ?? "";
-      if (finish === "length" && attempt < 2 && maxTokens < 16384) {
-        maxTokens = Math.min(16384, maxTokens * 2);
-        continue;
-      }
-      throw new AppError(
-        ErrorCodes.AI_ERROR,
-        reasoning
-          ? `AI 返回内容为空（推理占满输出预算，finish=${finish ?? "unknown"}），请提高 maxTokens`
-          : `AI 返回内容为空（finish=${finish ?? "unknown"}）`,
-      );
     }
 
-    throw new AppError(ErrorCodes.AI_ERROR, "AI 返回内容为空");
-  });
+    const finish = json.choices?.[0]?.finish_reason;
+    const reasoning = json.choices?.[0]?.message?.reasoning_content ?? "";
+    if (finish === "length" && attempt < maxAttempts - 1 && maxTokens < 16384) {
+      maxTokens = Math.min(16384, maxTokens * 2);
+      continue;
+    }
+    throw new AppError(
+      ErrorCodes.AI_ERROR,
+      reasoning
+        ? `AI 返回内容为空（推理占满输出预算，finish=${finish ?? "unknown"}），请提高 maxTokens`
+        : `AI 返回内容为空（finish=${finish ?? "unknown"}）`,
+    );
+  }
+
+  throw new AppError(ErrorCodes.AI_ERROR, "AI 返回内容为空");
 }
 
 const rawSchema = z
@@ -227,7 +294,7 @@ const rawSchema = z
   })
   .passthrough();
 
-function extractJson(text: string): unknown | null {
+export function extractJson(text: string): unknown | null {
   const trimmed = text.trim().replace(/^```(?:json)?/i, "").replace(/```$/i, "");
   try {
     return JSON.parse(trimmed);
@@ -366,6 +433,7 @@ export async function mergeVideoAnalyses(options: {
 export async function embedText(
   text: string,
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<number[] | null> {
   const cfg = getConfig().ai;
   const embedBaseUrl = cfg.embedBaseUrl || cfg.baseUrl;
@@ -382,6 +450,10 @@ export async function embedText(
       input: text.slice(0, 8000),
       dimensions: cfg.embedDim,
     };
+    // 向量调用不走并发池（不限流），但必须有硬超时，否则搜索会挂在
+    // 一个卡住的 embedding 请求上。搜索场景不重试：网关不通时重试只是
+    // 把 30ms 的失败拖成两秒的等待。
+    const overrides: RequestOverrides = { timeoutMs, maxRetries: 0 };
     let json: { data?: Array<{ embedding?: number[] }> };
     try {
       json = (await requestJson(
@@ -389,14 +461,20 @@ export async function embedText(
         embedBody,
         embedCfg,
         signal,
+        overrides,
       )) as { data?: Array<{ embedding?: number[] }> };
-    } catch {
+    } catch (error) {
+      // 只有参数层面的失败才可能是服务不认 dimensions，去掉再试一次；
+      // 网络、认证、限流类错误直接放弃，避免多等一轮。
+      const message = error instanceof AppError ? error.message : "";
+      if (!/返回 400|返回 422/.test(message)) throw error;
       delete embedBody.dimensions;
       json = (await requestJson(
         endpoint(embedBaseUrl, "/embeddings"),
         embedBody,
         embedCfg,
         signal,
+        overrides,
       )) as { data?: Array<{ embedding?: number[] }> };
     }
     const vector = json.data?.[0]?.embedding;

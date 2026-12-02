@@ -94,6 +94,14 @@ export const aiConfigSchema = z.object({
   maxRetries: z.number().int().min(0).max(10),
   concurrency: z.number().int().min(1).max(32),
   maxTokens: z.number().int().min(64).max(32768),
+  /**
+   * 搜索解析不受 concurrency 限制：每次搜索都实时调用模型，排队会直接
+   * 变成用户等待。改用每用户速率限制兜底，避免异常流量（爬虫、循环
+   * 调用）把共享配额打满，进而拖累后台分析任务。
+   */
+  searchRateLimit: z.number().int().min(1).max(600).default(20),
+  /** 搜索解析的硬超时，超时即回落规则解析。 */
+  searchTimeoutMs: z.number().int().min(500).max(30_000).default(3000),
 });
 
 export const searchConfigSchema = z.object({

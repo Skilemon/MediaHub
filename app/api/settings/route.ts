@@ -32,6 +32,8 @@ const schema = z.object({
       maxRetries: z.number().int().min(0).max(10),
       concurrency: z.number().int().min(1).max(32),
       maxTokens: z.number().int().min(64).max(32768),
+      searchRateLimit: z.number().int().min(1).max(600),
+      searchTimeoutMs: z.number().int().min(500).max(30_000),
     })
     .partial(),
   upload: z

@@ -25,6 +25,8 @@ type Settings = {
     maxRetries: number;
     concurrency: number;
     maxTokens: number;
+    searchRateLimit: number;
+    searchTimeoutMs: number;
   };
   upload: {
     chunkSize: number;

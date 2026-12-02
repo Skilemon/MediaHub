@@ -36,6 +36,7 @@ type SearchResult = {
     from: string | null;
     to: string | null;
     orgNames?: string[];
+    parsedBy?: "ai" | "rule";
   };
   items: SearchItem[];
   total: number;
@@ -50,7 +51,6 @@ const EXAMPLES = [
 
 export function SearchClient() {
   const [q, setQ] = useState("");
-  const [kind, setKind] = useState<"" | "image" | "video">("");
   const [result, setResult] = useState<SearchResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +64,7 @@ export function SearchClient() {
       const res = await apiFetch("/api/search", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ q: text, ...(kind ? { kind } : {}) }),
+        body: JSON.stringify({ q: text }),
       });
       const json = await res.json();
       if (!res.ok || json.code !== 0) throw new Error(json.message || "搜索失败");
@@ -81,7 +81,7 @@ export function SearchClient() {
       <div className="mb-6">
         <h1 className="text-2xl font-semibold tracking-tight">智能搜索</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          用一句话描述你记得的内容，支持时间、类型与关键词
+          用一句话描述你记得的内容，自动识别类型与时间
         </p>
       </div>
 
@@ -102,18 +102,19 @@ export function SearchClient() {
             autoFocus
           />
         </div>
-        <select
-          className="h-11 rounded-md border border-input bg-background px-3 text-sm"
-          value={kind}
-          onChange={(e) => setKind(e.target.value as "" | "image" | "video")}
+        <Button
+          type="submit"
+          className="h-11 min-w-[92px]"
+          disabled={loading || !q.trim()}
         >
-          <option value="">全部类型</option>
-          <option value="image">图片</option>
-          <option value="video">视频</option>
-        </select>
-        <Button type="submit" className="h-11" disabled={loading || !q.trim()}>
-          {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-          搜索
+          {loading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              解析中
+            </>
+          ) : (
+            "搜索"
+          )}
         </Button>
       </form>
 
@@ -161,7 +162,7 @@ export function SearchClient() {
             )}
             {result.parsed.kind && (
               <Badge variant="outline">
-                {result.parsed.kind === "video" ? "视频" : "图片"}
+                识别为{result.parsed.kind === "video" ? "视频" : "图片"}
               </Badge>
             )}
             {result.parsed.orgNames?.map((name) => (

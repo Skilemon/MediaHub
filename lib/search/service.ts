@@ -11,13 +11,10 @@ import {
 } from "@/lib/db/schema";
 import type { AuthContext } from "@/lib/auth/session";
 import type { AssetListItem } from "@/lib/assets/service";
+import { parseIntent } from "./intent";
+import type { ParsedQuery } from "./types";
 
-export type ParsedQuery = {
-  keywords: string[];
-  kind?: "image" | "video";
-  from?: string;
-  to?: string;
-};
+export type { ParsedQuery } from "./types";
 
 const TIME_WORDS = [
   "今天",
@@ -200,6 +197,7 @@ export function parseQuery(raw: string): ParsedQuery {
     kind,
     from: from?.toISOString(),
     to: to?.toISOString(),
+    parsedBy: "rule",
   };
 }
 
@@ -298,7 +296,7 @@ export async function searchAssets(
     .where(orgScope);
 
   const mention = detectOrgMention(input.q, visibleOrgs);
-  const parsed = parseQuery(mention.cleaned);
+  const parsed = await parseIntent(mention.cleaned, parseQuery);
   const kind = input.kind ?? parsed.kind;
   const from = input.from ?? parsed.from;
   const to = input.to ?? parsed.to;
@@ -317,9 +315,15 @@ export async function searchAssets(
   const baseWhere = and(...conditions);
   const candidates = new Map<string, Candidate>();
 
+  // 向量检索用净化后的语义串：原始句子里的「上个月」「找一下」会稀释语义。
+  const vectorText = parsed.semanticQuery ?? mention.cleaned;
   const vector =
     cfg.ai.embeddingEnabled && cfg.ai.embedModel
-      ? await embedText(mention.cleaned).catch(() => null)
+      ? await embedText(
+          vectorText,
+          undefined,
+          Math.min(cfg.ai.timeoutMs, 8000),
+        ).catch(() => null)
       : null;
 
   if (vector) {
@@ -486,6 +490,7 @@ export async function searchAssets(
         to,
         uploaderId: input.uploaderId ?? null,
         orgIds: mention.orgIds,
+        parsedBy: parsed.parsedBy ?? "rule",
       },
       resultCount: items.length,
     })
@@ -500,6 +505,7 @@ export async function searchAssets(
       uploaderId: input.uploaderId ?? null,
       orgIds: mention.orgIds,
       orgNames: mention.orgNames,
+      parsedBy: parsed.parsedBy ?? "rule",
     },
     items,
     total: items.length,
