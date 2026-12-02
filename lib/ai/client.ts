@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AppError, ErrorCodes } from "@/lib/api/errors";
 import { getConfig } from "@/lib/config";
 import type { AiConfig } from "@/lib/config/schema";
+import { formatTimecode, parseTimecode } from "@/lib/media/timecode";
 
 export type MediaAnalysis = {
   title: string;
@@ -325,16 +326,44 @@ function uniqStrings(values: string[], limit: number): string[] {
   return result;
 }
 
+const TIMELINE_MAX = 24;
+
+/**
+ * 规整关键时间点：解析成秒、按时间升序、去掉重复报点，再格式化成统一的
+ * `m:ss`。模型偶尔会把 prompt 里的 `"mm:ss"` 模板原样吐回来，或写成
+ * `1:5`、`65`、`1分30秒`；前端是按数组顺序直接渲染的，不排序就会出现
+ * 时间点倒挂。解析不出秒数的一律丢弃，宁可少几点也不留无法定位的脏数据。
+ */
+function normalizeTimeline(
+  entries: Array<{ time: string | number; event: string }>,
+): Array<{ time: string; event: string }> {
+  const parsed: Array<{ seconds: number; event: string }> = [];
+  for (const entry of entries) {
+    const event = entry.event.trim();
+    if (!event) continue;
+    const seconds = parseTimecode(entry.time);
+    if (seconds === null) continue;
+    parsed.push({ seconds, event });
+  }
+
+  parsed.sort((a, b) => a.seconds - b.seconds);
+
+  const seen = new Set<number>();
+  const timeline: Array<{ time: string; event: string }> = [];
+  for (const item of parsed) {
+    const key = Math.round(item.seconds);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    timeline.push({ time: formatTimecode(item.seconds), event: item.event });
+    if (timeline.length >= TIMELINE_MAX) break;
+  }
+  return timeline;
+}
+
 export function normalizeAnalysis(raw: unknown): MediaAnalysis {
   const parsed = rawSchema.safeParse(raw);
   const item = parsed.success ? parsed.data : {};
-  const timeline = (item.timeline ?? [])
-    .map((entry) => ({
-      time: String(entry.time),
-      event: entry.event.trim(),
-    }))
-    .filter((entry) => entry.event)
-    .slice(0, 24);
+  const timeline = normalizeTimeline(item.timeline ?? []);
 
   return {
     title: (item.title ?? "").trim().slice(0, 80) || "未识别内容",
@@ -392,30 +421,104 @@ export async function analyzeFrame(options: {
   return { analysis: normalizeAnalysis(parsed), usage };
 }
 
+/** 送进合并 prompt 的帧分析文本预算（字符）。中文约合 1 字符 1 token 上下。 */
+export const FRAME_PROMPT_BUDGET = 24_000;
+const MIN_SUMMARY_CHARS = 60;
+const MIN_OCR_CHARS = 24;
+
+type CompactFrame = {
+  t: number;
+  title: string;
+  summary: string;
+  tags: string[];
+  objects: string[];
+  ocr: string;
+};
+
+function sampleEvenly<T>(items: T[], keep: number): T[] {
+  if (keep >= items.length) return items;
+  if (keep <= 1) return items.slice(0, 1);
+  const result: T[] = [];
+  let lastIndex = -1;
+  for (let i = 0; i < keep; i += 1) {
+    const index = Math.round((i * (items.length - 1)) / (keep - 1));
+    if (index === lastIndex) continue;
+    result.push(items[index]);
+    lastIndex = index;
+  }
+  return result;
+}
+
+/**
+ * 把逐帧分析压进 prompt 预算。
+ *
+ * 旧实现是 `JSON.stringify(compact).slice(0, 24000)` —— 对已序列化的 JSON 做
+ * 字节盲切，同时造成两个后果：数组尾部（也就是时间靠后的画面）整条消失，
+ * 且截断点落在字符串中间使 JSON 残缺。这里改成按帧分配字符预算：帧一条不
+ * 丢，只压每帧的 summary/ocr 长度，因此时间覆盖始终完整，产出永远是合法 JSON。
+ *
+ * 只有帧数多到连下限都塞不下时才退化为均匀抽稀（首尾必留）。抽稀发生在
+ * 数组层面，不会切出半个对象。
+ */
+export function compactFramesForPrompt(
+  frames: Array<{ time: number; analysis: MediaAnalysis }>,
+  budget: number = FRAME_PROMPT_BUDGET,
+): string {
+  if (frames.length === 0) return "[]";
+
+  const base: CompactFrame[] = frames.map((frame) => ({
+    t: Math.round(frame.time),
+    title: frame.analysis.title,
+    summary: frame.analysis.summary,
+    tags: frame.analysis.tags,
+    objects: frame.analysis.objects,
+    ocr: frame.analysis.ocrText,
+  }));
+
+  // 先量出不可压缩的部分（时间点、标题、标签、物体与 JSON 结构符号），
+  // 剩下的额度才在 summary 与 ocr 之间按帧均分。
+  const skeletonChars = JSON.stringify(
+    base.map((frame) => ({ ...frame, summary: "", ocr: "" })),
+  ).length;
+  const perFrame = Math.floor(Math.max(0, budget - skeletonChars) / base.length);
+  const summaryLimit = Math.min(300, Math.max(MIN_SUMMARY_CHARS, Math.floor(perFrame * 0.7)));
+  const ocrLimit = Math.min(200, Math.max(MIN_OCR_CHARS, Math.floor(perFrame * 0.3)));
+
+  let compact = base.map((frame) => ({
+    ...frame,
+    summary: frame.summary.slice(0, summaryLimit),
+    ocr: frame.ocr.slice(0, ocrLimit),
+  }));
+  let text = JSON.stringify(compact);
+  if (text.length <= budget) return text;
+
+  let keep = Math.max(2, Math.floor((compact.length * budget) / text.length));
+  while (keep >= 2 && keep < compact.length) {
+    compact = sampleEvenly(compact, keep);
+    text = JSON.stringify(compact);
+    if (text.length <= budget) return text;
+    keep = Math.max(2, Math.floor((keep * budget) / text.length));
+  }
+  return text;
+}
+
 export async function mergeVideoAnalyses(options: {
   frames: Array<{ time: number; analysis: MediaAnalysis }>;
   duration: number;
   signal?: AbortSignal;
 }): Promise<{ analysis: MediaAnalysis; usage: Usage }> {
   const cfg = getConfig().ai;
-  const compact = options.frames.map((frame) => ({
-    t: Math.round(frame.time),
-    title: frame.analysis.title,
-    summary: frame.analysis.summary.slice(0, 300),
-    tags: frame.analysis.tags,
-    objects: frame.analysis.objects,
-    ocr: frame.analysis.ocrText.slice(0, 200),
-  }));
 
   const prompt = [
     "下面是一段视频按时间顺序抽取的若干帧的分析结果（JSON）。请综合这些信息，输出整段视频的最终分析。",
     "只输出 JSON，不要 Markdown。",
     `视频总时长：${Math.round(options.duration)} 秒。`,
     "输出结构：",
-    '{"title":"不超过30字的标题","summary":"120-300字中文简介，概括主要内容与关键情节","category":"单一级分类：风景/人物/美食/建筑/动物/活动/文档/屏幕/其他","tags":["3-8个中文关键词"],"scene":"场景描述","objects":["主要物体或人物"],"ocr_text":"画面中重复出现或关键的文字","confidence":0.0,"timeline":[{"time":"mm:ss","event":"关键事件"}]}',
-    "timeline 请给出 3-8 个关键时间点。若画面信息不足以判断，不要编造。",
+    '{"title":"不超过30字的标题","summary":"120-300字中文简介，概括主要内容与关键情节","category":"单一级分类：风景/人物/美食/建筑/动物/活动/文档/屏幕/其他","tags":["3-8个中文关键词"],"scene":"场景描述","objects":["主要物体或人物"],"ocr_text":"画面中重复出现或关键的文字","confidence":0.0,"timeline":[{"time":"m:ss","event":"关键事件"}]}',
+    "timeline 请给出 3-8 个关键时间点，按时间升序排列，time 用 m:ss 格式（超过 1 小时用 h:mm:ss）。",
+    "帧分析的时间覆盖了整段视频，请按实际时间分布给出时间点，不要集中在开头。若画面信息不足以判断，不要编造。",
     "帧分析：",
-    JSON.stringify(compact).slice(0, 24000),
+    compactFramesForPrompt(options.frames),
   ].join("\n");
 
   const { content, usage } = await chat(

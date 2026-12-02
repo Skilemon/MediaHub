@@ -335,7 +335,7 @@ export function AssetDetail({ id }: { id: string }) {
               <CardContent className="space-y-1.5 text-sm">
                 {meta.timeline.map((item, index) => (
                   <div key={`${item.time}-${index}`} className="flex gap-3">
-                    <span className="w-12 shrink-0 font-mono text-xs text-muted-foreground">
+                    <span className="w-16 shrink-0 font-mono text-xs text-muted-foreground">
                       {item.time}
                     </span>
                     <span>{item.event}</span>
