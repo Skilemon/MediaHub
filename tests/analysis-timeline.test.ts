@@ -129,6 +129,22 @@ describe("帧分析压入 prompt 预算", () => {
     }
   });
 
+  it("内容含大量转义字符时靠回缩限额装下，不丢帧", () => {
+    // 引号、换行在 JSON 里会膨胀成 \" 和 \n，按原字符数估的预算会低估真实长度。
+    // 这一档必须靠迭代收敛压下来，直接抽稀会白丢一批帧。
+    const noisy = '他说"这里很危险"\n别靠近\\注意'.repeat(30);
+    const frames = Array.from({ length: 72 }, (_, i) =>
+      makeFrame(i * 100, { summary: noisy, ocrText: noisy }),
+    );
+    const text = compactFramesForPrompt(frames);
+    expect(text.length).toBeLessThanOrEqual(FRAME_PROMPT_BUDGET);
+
+    const parsed = JSON.parse(text) as Array<{ t: number; summary: string }>;
+    expect(parsed).toHaveLength(72);
+    expect(parsed[71].t).toBe(7100);
+    expect(parsed[0].summary.length).toBeGreaterThanOrEqual(60);
+  });
+
   it("帧数多到塞不下时才均匀抽稀，首尾必留", () => {
     const frames = Array.from({ length: 400 }, (_, i) =>
       makeFrame(i * 10, {

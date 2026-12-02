@@ -421,10 +421,19 @@ export async function analyzeFrame(options: {
   return { analysis: normalizeAnalysis(parsed), usage };
 }
 
-/** 送进合并 prompt 的帧分析文本预算（字符）。中文约合 1 字符 1 token 上下。 */
-export const FRAME_PROMPT_BUDGET = 24_000;
+/**
+ * 送进合并 prompt 的帧分析文本预算（字符）。
+ *
+ * 按本地模型 64k 上下文反推：65536 − 输出 maxTokens(8096) − prompt 模板(约 500)
+ * − 10% 安全边际(约 6500)，可用输入约 50k token。中文 tokenizer 效率差异较大
+ * （1 字符约合 0.7–1.5 token），取 36000 字符可在最悲观的 1.5 token/字符 假设下
+ * 仍留出余量。再多只是拉长 ocr，收益很小却吃掉安全边际。
+ */
+export const FRAME_PROMPT_BUDGET = 36_000;
 const MIN_SUMMARY_CHARS = 60;
 const MIN_OCR_CHARS = 24;
+/** 按超出比例回缩限额的最大轮次，压不动就交给抽稀兜底。 */
+const MAX_SHRINK_ROUNDS = 4;
 
 type CompactFrame = {
   t: number;
@@ -457,8 +466,12 @@ function sampleEvenly<T>(items: T[], keep: number): T[] {
  * 且截断点落在字符串中间使 JSON 残缺。这里改成按帧分配字符预算：帧一条不
  * 丢，只压每帧的 summary/ocr 长度，因此时间覆盖始终完整，产出永远是合法 JSON。
  *
- * 只有帧数多到连下限都塞不下时才退化为均匀抽稀（首尾必留）。抽稀发生在
- * 数组层面，不会切出半个对象。
+ * 三档策略：
+ *   1. 按帧均分预算，首次分配即可装下 → 直接用。
+ *   2. 装不下（内容里的引号、换行转义后膨胀，实际长度超过按字符估的预算）
+ *      → 按超出比例回缩 summary/ocr 限额重试，仍保持全部帧。
+ *   3. 回缩到下限还装不下（帧数极多）→ 才在数组层面均匀抽稀，首尾必留。
+ *      抽稀发生在数组层面，不会切出半个对象。
  */
 export function compactFramesForPrompt(
   frames: Array<{ time: number; analysis: MediaAnalysis }>,
@@ -481,17 +494,36 @@ export function compactFramesForPrompt(
     base.map((frame) => ({ ...frame, summary: "", ocr: "" })),
   ).length;
   const perFrame = Math.floor(Math.max(0, budget - skeletonChars) / base.length);
-  const summaryLimit = Math.min(300, Math.max(MIN_SUMMARY_CHARS, Math.floor(perFrame * 0.7)));
-  const ocrLimit = Math.min(200, Math.max(MIN_OCR_CHARS, Math.floor(perFrame * 0.3)));
 
-  let compact = base.map((frame) => ({
-    ...frame,
-    summary: frame.summary.slice(0, summaryLimit),
-    ocr: frame.ocr.slice(0, ocrLimit),
-  }));
+  let summaryLimit = Math.min(300, Math.max(MIN_SUMMARY_CHARS, Math.floor(perFrame * 0.7)));
+  let ocrLimit = Math.min(200, Math.max(MIN_OCR_CHARS, Math.floor(perFrame * 0.3)));
+  const build = (summaryChars: number, ocrChars: number) =>
+    base.map((frame) => ({
+      ...frame,
+      summary: frame.summary.slice(0, summaryChars),
+      ocr: frame.ocr.slice(0, ocrChars),
+    }));
+
+  let compact = build(summaryLimit, ocrLimit);
   let text = JSON.stringify(compact);
   if (text.length <= budget) return text;
 
+  // 第二档：按实际超出比例回缩限额。中文的引号、换行会转义成 \" 和 \n，
+  // 使真实长度超过按原字符数估的预算；直接抽稀会白丢一批帧。
+  for (let round = 0; round < MAX_SHRINK_ROUNDS; round += 1) {
+    const ratio = budget / text.length;
+    const nextSummary = Math.max(MIN_SUMMARY_CHARS, Math.floor(summaryLimit * ratio));
+    const nextOcr = Math.max(MIN_OCR_CHARS, Math.floor(ocrLimit * ratio));
+    // 双双压到下限仍无变化，说明余额都花在不可压缩的骨架上了。
+    if (nextSummary >= summaryLimit && nextOcr >= ocrLimit) break;
+    summaryLimit = nextSummary;
+    ocrLimit = nextOcr;
+    compact = build(summaryLimit, ocrLimit);
+    text = JSON.stringify(compact);
+    if (text.length <= budget) return text;
+  }
+
+  // 第三档：兜底抽稀。
   let keep = Math.max(2, Math.floor((compact.length * budget) / text.length));
   while (keep >= 2 && keep < compact.length) {
     compact = sampleEvenly(compact, keep);
