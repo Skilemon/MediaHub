@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { compactFramesForPrompt, FRAME_PROMPT_BUDGET } from "@/lib/ai/client";
-import { formatTimecode, parseTimecode } from "@/lib/media/timecode";
+import {
+  formatTimecode,
+  parseTimecode,
+  resolveSeekSeconds,
+  SEEK_MIN_SECONDS,
+} from "@/lib/media/timecode";
 import { normalizeAnalysis, type MediaAnalysis } from "@/lib/ai/client";
 
 function makeFrame(time: number, overrides: Partial<MediaAnalysis> = {}) {
@@ -98,6 +103,35 @@ describe("关键时间点规整", () => {
   it("缺省时返回空数组，不报错", () => {
     expect(normalizeAnalysis({}).timeline).toEqual([]);
     expect(normalizeAnalysis(null).timeline).toEqual([]);
+  });
+});
+
+describe("跳转秒数换算", () => {
+  it("正常换算成秒", () => {
+    expect(resolveSeekSeconds("1:35", 120)).toBe(95);
+    expect(resolveSeekSeconds("0:30", 120)).toBe(30);
+  });
+
+  it("超出时长时收敛到末尾留 0.1 秒余量", () => {
+    expect(resolveSeekSeconds("5:00", 120)).toBeCloseTo(119.9, 5);
+    expect(resolveSeekSeconds("10:00", 120)).toBeCloseTo(119.9, 5);
+  });
+
+  it("duration 未就绪（NaN）时不做 clamp", () => {
+    // Math.min(t, NaN - 0.1) 会得到 NaN，赋值会被浏览器静默忽略。
+    expect(resolveSeekSeconds("1:35", Number.NaN)).toBe(95);
+    expect(resolveSeekSeconds("1:35", Number.POSITIVE_INFINITY)).toBe(95);
+    expect(resolveSeekSeconds("1:35", 0)).toBe(95);
+  });
+
+  it("零点抬到最小秒数，绕过 currentTime=0 不重绘", () => {
+    expect(resolveSeekSeconds("0:00", 120)).toBe(SEEK_MIN_SECONDS);
+    expect(resolveSeekSeconds("0", Number.NaN)).toBe(SEEK_MIN_SECONDS);
+  });
+
+  it("解析不出的时间码返回 null", () => {
+    expect(resolveSeekSeconds("mm:ss", 120)).toBeNull();
+    expect(resolveSeekSeconds("高潮部分", 120)).toBeNull();
   });
 });
 

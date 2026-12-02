@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn, formatBytes, formatDuration } from "@/lib/utils";
+import { resolveSeekSeconds } from "@/lib/media/timecode";
 
 type AssetDetailData = {
   id: string;
@@ -79,7 +80,11 @@ export function AssetDetail({ id }: { id: string }) {
   const [summary, setSummary] = useState("");
   const [tags, setTags] = useState("");
   const [visibility, setVisibility] = useState<"org" | "private">("org");
+  const [activeTime, setActiveTime] = useState<string | null>(null);
+  const [seeking, setSeeking] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const seekTimerRef = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     const res = await apiFetch(`/api/assets/${id}`);
@@ -146,6 +151,7 @@ export function AssetDetail({ id }: { id: string }) {
       .finally(() => setLoading(false));
     return () => {
       sourceRef.current?.close();
+      if (seekTimerRef.current !== null) window.clearTimeout(seekTimerRef.current);
     };
   }, [load, subscribe]);
 
@@ -237,6 +243,34 @@ export function AssetDetail({ id }: { id: string }) {
   const videoSrc = asset.urls.proxy ?? asset.urls.original;
   const imageSrc = asset.urls.display ?? asset.urls.original;
 
+  const seekTo = (time: string) => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const seconds = resolveSeekSeconds(time, video.duration);
+    if (seconds === null) return;
+    setActiveTime(time);
+
+    // 已经停在同一位置时浏览器不会再发 seeking/seeked，直接返回，
+    // 否则 spinner 会因为没有事件回来而一直转。
+    if (Math.abs(video.currentTime - seconds) < 0.05) return;
+
+    setSeeking(true);
+    video.currentTime = seconds;
+    // seeked 正常情况下很快回来；网络断掉时可能永远不来，兜底收回 spinner。
+    if (seekTimerRef.current !== null) window.clearTimeout(seekTimerRef.current);
+    seekTimerRef.current = window.setTimeout(() => {
+      seekTimerRef.current = null;
+      setSeeking(false);
+    }, 8000);
+
+    // 详情页很长，关键时间点在视频下方，跳完看不到画面等于没跳。
+    const rect = video.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      video.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
   return (
     <div>
       <div className="mb-4 flex items-center justify-between">
@@ -294,15 +328,29 @@ export function AssetDetail({ id }: { id: string }) {
             ) : asset.kind === "video" && videoSrc ? (
               <video
                 key={videoSrc}
+                ref={videoRef}
                 controls
                 preload="metadata"
                 poster={asset.urls.poster ?? undefined}
                 className="max-h-[70vh] w-full bg-black"
                 src={videoSrc}
+                onSeeked={() => {
+                  if (seekTimerRef.current !== null) {
+                    window.clearTimeout(seekTimerRef.current);
+                    seekTimerRef.current = null;
+                  }
+                  setSeeking(false);
+                }}
+                onError={() => setSeeking(false)}
               />
             ) : (
               <div className="py-20 text-sm text-white/70">
                 {processing ? "正在生成预览…" : "暂无预览"}
+              </div>
+            )}
+            {seeking && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
+                <Loader2 className="h-8 w-8 animate-spin text-white" />
               </div>
             )}
             {processing && (
@@ -330,16 +378,27 @@ export function AssetDetail({ id }: { id: string }) {
           {meta.timeline && meta.timeline.length > 0 && (
             <Card className="mt-4">
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm">关键时间点</CardTitle>
+                <div className="flex items-baseline justify-between gap-2">
+                  <CardTitle className="text-sm">关键时间点</CardTitle>
+                  <span className="text-xs text-muted-foreground">点击跳转</span>
+                </div>
               </CardHeader>
-              <CardContent className="space-y-1.5 text-sm">
+              <CardContent className="space-y-0.5 text-sm">
                 {meta.timeline.map((item, index) => (
-                  <div key={`${item.time}-${index}`} className="flex gap-3">
-                    <span className="w-16 shrink-0 font-mono text-xs text-muted-foreground">
+                  <button
+                    key={`${item.time}-${index}`}
+                    type="button"
+                    onClick={() => seekTo(item.time)}
+                    className={cn(
+                      "flex w-full gap-3 rounded px-2 py-1 text-left transition-colors hover:bg-accent",
+                      activeTime === item.time && "bg-accent",
+                    )}
+                  >
+                    <span className="w-16 shrink-0 font-mono text-xs leading-5 text-muted-foreground">
                       {item.time}
                     </span>
                     <span>{item.event}</span>
-                  </div>
+                  </button>
                 ))}
               </CardContent>
             </Card>

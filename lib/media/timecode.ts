@@ -52,3 +52,34 @@ export function formatTimecode(seconds: number): string {
   if (hours > 0) return `${hours}:${String(minutes).padStart(2, "0")}:${secs}`;
   return `${minutes}:${secs}`;
 }
+
+/** 跳转时的最小秒数，用于绕过 0 秒不重绘的浏览器行为。 */
+export const SEEK_MIN_SECONDS = 0.001;
+
+/**
+ * 把关键时间点换算成可以直接赋给 `video.currentTime` 的秒数。
+ *
+ * 两个坑都在这里挡掉：
+ *   1. 元数据没就绪时 `video.duration` 是 NaN，`Math.min(t, NaN - 0.1)` 得到
+ *      NaN，赋值会被浏览器静默忽略，表现为「点了没反应」且不报错。所以
+ *      duration 无效时干脆不 clamp。
+ *   2. 部分浏览器把 currentTime 设回 0 时不重绘，画面会停在 poster 上。
+ *      统一抬到 0.001，视觉上仍是开头，但能触发一次 seek。
+ */
+export function resolveSeekSeconds(
+  timecode: unknown,
+  duration: number,
+): number | null {
+  const seconds = parseTimecode(timecode);
+  if (seconds === null) return null;
+
+  if (!Number.isFinite(duration) || duration <= 0) {
+    return seconds > 0 ? seconds : SEEK_MIN_SECONDS;
+  }
+
+  // 正好等于 duration 会被判为越界，留 0.1 秒余量。
+  const ceiling = Math.max(0, duration - 0.1);
+  const clamped = Math.min(seconds, ceiling);
+  return clamped > 0 ? clamped : SEEK_MIN_SECONDS;
+}
+
