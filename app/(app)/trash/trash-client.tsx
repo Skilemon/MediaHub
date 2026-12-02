@@ -146,10 +146,10 @@ export function TrashClient() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">回收站</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">回收站</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             共 {total} 个媒体 · 占用 {formatBytes(data?.totalSize ?? 0)} · 删除后保留{" "}
             {data?.retentionDays ?? 30} 天，到期自动清除

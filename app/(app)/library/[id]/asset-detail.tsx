@@ -238,7 +238,7 @@ export function AssetDetail({ id }: { id: string }) {
   const imageSrc = asset.urls.display ?? asset.urls.original;
 
   return (
-    <div className="mx-auto max-w-6xl">
+    <div>
       <div className="mb-4 flex items-center justify-between">
         <Link
           href="/library"

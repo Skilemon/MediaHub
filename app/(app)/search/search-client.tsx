@@ -77,7 +77,7 @@ export function SearchClient() {
   }
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div>
       <div className="mb-6">
         <h1 className="text-2xl font-semibold tracking-tight">智能搜索</h1>
         <p className="mt-1 text-sm text-muted-foreground">

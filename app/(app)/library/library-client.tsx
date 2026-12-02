@@ -178,7 +178,7 @@ export function LibraryClient() {
   const selectedOrg = orgs.find((org) => org.id === selectedOrgId) ?? null;
 
   return (
-    <div className="mx-auto max-w-7xl">
+    <div>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">媒体库</h1>

@@ -37,7 +37,7 @@ export default async function DashboardPage() {
   ];
 
   return (
-    <div className="mx-auto max-w-6xl">
+    <div>
       <div className="mb-8">
         <h1 className="text-2xl font-semibold tracking-tight">
           你好，{ctx.user.displayName}
