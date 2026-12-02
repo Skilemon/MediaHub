@@ -1,5 +1,5 @@
 import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
-import { embedText } from "@/lib/ai/client";
+import { embedTextForSearch } from "@/lib/ai/client";
 import { getConfig } from "@/lib/config";
 import { getDb } from "@/lib/db";
 import {
@@ -316,15 +316,12 @@ export async function searchAssets(
   const candidates = new Map<string, Candidate>();
 
   // 向量检索用净化后的语义串：原始句子里的「上个月」「找一下」会稀释语义。
+  // 向量通道单独熔断，挂掉时只少一份召回，关键词检索不受影响。
   const vectorText = parsed.semanticQuery ?? mention.cleaned;
-  const vector =
-    cfg.ai.embeddingEnabled && cfg.ai.embedModel
-      ? await embedText(
-          vectorText,
-          undefined,
-          Math.min(cfg.ai.timeoutMs, 8000),
-        ).catch(() => null)
-      : null;
+  const vector = await embedTextForSearch(
+    vectorText,
+    Math.min(cfg.ai.timeoutMs, 8000),
+  );
 
   if (vector) {
     const vectorLiteral = `[${vector.join(",")}]`;

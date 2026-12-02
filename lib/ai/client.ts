@@ -491,6 +491,38 @@ export async function embedText(
   }
 }
 
+/** 向量通道自己的熔断 scope，与 LLM 解析的 "search" 互不影响。 */
+export const EMBED_SCOPE = "embed";
+
+/**
+ * 搜索路径专用的向量调用。
+ *
+ * `embedText` 把请求异常和维度不匹配都吞成 `null`，调用方分不清「没开向量」
+ * 和「向量服务挂了」；而它又被分析链路直接使用（写入 blob.embedding），
+ * 不能改成抛错，也不能在内部熔断——否则一次抖动会让之后一分钟内完成的资产
+ * 全部缺向量。
+ *
+ * 所以熔断只加在搜索这条路上：`/embeddings` 持续失败时停掉向量召回，
+ * 关键词检索照常，而 LLM 解析不受牵连。
+ */
+export async function embedTextForSearch(
+  text: string,
+  timeoutMs?: number,
+): Promise<number[] | null> {
+  const cfg = getConfig().ai;
+  if (!cfg.embeddingEnabled || !cfg.embedModel) return null;
+  if (!(cfg.embedBaseUrl || cfg.baseUrl)) return null;
+  if (isAiCircuitOpen(EMBED_SCOPE)) return null;
+
+  const vector = await embedText(text, undefined, timeoutMs);
+  if (vector) {
+    markAiSuccess(EMBED_SCOPE);
+  } else {
+    markAiFailure(EMBED_SCOPE);
+  }
+  return vector;
+}
+
 export function buildSearchText(analysis: MediaAnalysis): string {
   return [
     analysis.title,

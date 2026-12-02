@@ -20,6 +20,7 @@ vi.mock("@/lib/config", () => ({
 vi.mock("@/lib/ai/client", () => ({
   chat: (...args: unknown[]) => chatMock(...args),
   embedText: async () => null,
+  embedTextForSearch: async () => null,
   extractJson: (text: string) => {
     try {
       return JSON.parse(text);
