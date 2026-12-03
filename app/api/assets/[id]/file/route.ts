@@ -110,6 +110,24 @@ export const GET = withApi<{ id: string }>(async (req, ctx) => {
     );
   }
 
+  // 视频请求即便没带 Range 也要把文件总长度告诉浏览器。
+  //
+  // Next.js 对流式 body 会丢掉 Content-Length（实测响应只剩
+  // Transfer-Encoding: chunked），浏览器拿不到总字节数就无法把时间换算成
+  // 字节偏移，于是把整条流判为不可 seek：video.seekable 恒为 [0, 0]，任何
+  // currentTime 赋值都被钳回 0，且此后不再发 Range 请求 —— 表现为「点哪个
+  // 时间点都跳回开头，控制台无报错」。
+  //
+  // 用全覆盖的 206 + Content-Range 代替 200，总长度随 Content-Range 带出去，
+  // seekable 恢复为 [0, duration]。只对视频生效，图片仍走 200。
+  if (!download && picked.contentType.startsWith("video/") && info.size > 0) {
+    headers["Content-Range"] = `bytes 0-${info.size - 1}/${info.size}`;
+    return new Response(
+      Readable.toWeb(createReadStream(abs)) as unknown as ReadableStream,
+      { status: 206, headers },
+    );
+  }
+
   headers["Content-Length"] = String(info.size);
   return new Response(
     Readable.toWeb(createReadStream(abs)) as unknown as ReadableStream,
